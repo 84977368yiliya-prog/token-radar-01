@@ -54,6 +54,7 @@ const USAGE = [
   '  --input   snapshot file, or a directory holding snapshot.json (default /input)',
   '  --output  output directory (default $MAKEFUN_OUTPUT_DIR, else /output)',
   '  --summary print a readable summary of the finished board after writing it',
+  '  --version print the entry, model and runtime versions and exit',
   '  --help    print this usage and exit',
   '',
   'Writes board.json, data.js, dashboard/, screenshots/ and dossier.json',
@@ -191,6 +192,31 @@ function printBoardDigest(
   process.stdout.write(`${lines.join('\n')}\n`);
 }
 
+// The --version report: a short identity card for this entry, printed
+// on stdout and then the process stops, before any snapshot is read.
+// It exists so anyone holding a copy of this entry can tell at a glance
+// which scoring model produced its board, which competition it was
+// built for, and which Node runtime it ran under, without opening
+// board.json or the dossier. The report is deliberately kept apart
+// from the build itself: it reads no files, writes no files, and
+// changes no output, so asking for the version can never alter a
+// board. The entry name and the competition slug are fixed strings
+// here because they name this submission, while the model string
+// comes from the scoring module and the runtime strings come from
+// the process itself, so they stay true even if the model changes.
+function printVersionAndExit(): never {
+  const identityLines: string[] = [
+    'token radar',
+    '  entry: token-radar',
+    `  model: ${MODEL_VERSION}`,
+    '  competition: token-radar-01',
+    `  node: ${process.version}`,
+    `  runtime: ${process.platform} ${process.arch}`,
+  ];
+  process.stdout.write(`${identityLines.join('\n')}\n`);
+  process.exit(0);
+}
+
 // The whole build, in order: read the snapshot, score it, refuse a bad
 // board, write the board and the dashboard data, copy the assets, then
 // write the dossier last so it summarises the finished output.
@@ -199,6 +225,9 @@ function run(): void {
   if (argv.includes('--help') || argv.includes('-h')) {
     process.stdout.write(`${USAGE}\n`);
     return;
+  }
+  if (argv.includes('--version')) {
+    printVersionAndExit();
   }
 
   const rawInput = flagValue(argv, 'input', '/input');
