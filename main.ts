@@ -26,7 +26,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { boardIssue, buildRadar, dataScript, parseSnapshot } from './lib/model.ts';
+import { MODEL_VERSION, boardIssue, buildRadar, dataScript, parseSnapshot } from './lib/model.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
 
 // Where this file lives, so the dashboard and screenshot folders resolve
@@ -53,6 +53,7 @@ const USAGE = [
   '',
   '  --input   snapshot file, or a directory holding snapshot.json (default /input)',
   '  --output  output directory (default $MAKEFUN_OUTPUT_DIR, else /output)',
+  '  --summary print a readable summary of the finished board after writing it',
   '  --help    print this usage and exit',
   '',
   'Writes board.json, data.js, dashboard/, screenshots/ and dossier.json',
@@ -137,6 +138,59 @@ function checkInputs(
   }
 }
 
+// A second pass over the finished board, after the gate and the input
+// checks above: no two rows may share a slug, and every row's farm
+// plan must hold exactly six steps. A repeated slug would show one
+// protocol twice on the dashboard, and a short or long plan would
+// leave the detail view with the wrong number of steps, so either
+// fault stops the run here, before any output is written.
+function checkBoardIdentity(board: { slug: string; farm_steps: string[] }[]): void {
+  const seenSlugs = new Set<string>();
+  for (const row of board) {
+    if (seenSlugs.has(row.slug)) {
+      fail(`two board rows share slug ${row.slug}, so one protocol appears twice`, 1);
+    }
+    seenSlugs.add(row.slug);
+    if (row.farm_steps.length !== 6) {
+      fail(`${row.slug} has ${row.farm_steps.length} farm steps, not the six the detail view expects`, 1);
+    }
+  }
+}
+
+// The --summary report: a plain-text digest of the board just written,
+// for a human reading the terminal. It lists the counts, how much of
+// the watchlist the board covers, and the ten strongest protocols in
+// aligned columns, so the top of the ranking can be eyeballed without
+// opening board.json. It only reads the finished board; it writes
+// nothing, and it runs after the dossier, so the files on disk are
+// already complete when the summary prints.
+function printBoardDigest(
+  snapshot: { protocols: unknown[]; watchlist: string[] },
+  board: { rank: number; slug: string; name: string; tvl_usd: number; implied_value_usd: number }[],
+  radar: { early_size: number; live_size: number },
+): void {
+  const covered = new Set(board.map((row) => row.slug));
+  const onList = snapshot.watchlist.filter((slug) => covered.has(slug)).length;
+  const money = (n: number): string =>
+    n >= 1_000_000_000 ? `$${(n / 1_000_000_000).toFixed(2)}B` : `$${(n / 1_000_000).toFixed(1)}M`;
+  const widest = Math.max(...board.slice(0, 10).map((row) => row.name.length));
+  const lines: string[] = [
+    `token radar summary (model ${MODEL_VERSION})`,
+    `  protocols in snapshot: ${snapshot.protocols.length}`,
+    `  watchlist size: ${snapshot.watchlist.length}`,
+    `  rows scored: ${board.length}`,
+    `  early rows: ${radar.early_size}`,
+    `  live set aside: ${radar.live_size}`,
+    `  watchlist covered: ${onList} / ${snapshot.watchlist.length}`,
+    '  top 10 by implied value:',
+  ];
+  for (let i = 0; i < Math.min(10, board.length); i++) {
+    const row = board[i]!;
+    lines.push(`    ${String(row.rank).padStart(2, ' ')}. ${row.name.padEnd(widest, ' ')}  TVL ${money(row.tvl_usd).padStart(9, ' ')}  implied ${money(row.implied_value_usd).padStart(9, ' ')}`);
+  }
+  process.stdout.write(`${lines.join('\n')}\n`);
+}
+
 // The whole build, in order: read the snapshot, score it, refuse a bad
 // board, write the board and the dashboard data, copy the assets, then
 // write the dossier last so it summarises the finished output.
@@ -149,6 +203,7 @@ function run(): void {
 
   const rawInput = flagValue(argv, 'input', '/input');
   const outDir = flagValue(argv, 'output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
+  const wantSummary = argv.includes('--summary');
   const snapshotPath = snapshotFileFor(rawInput);
   if (!existsSync(snapshotPath)) {
     fail(`no snapshot at ${snapshotPath}: pass --input <snapshot.json|directory> or mount the sealed /input`, 2);
@@ -161,6 +216,7 @@ function run(): void {
     fail(`the model wrote a board the gate refuses: ${issue}`, 1);
   }
   checkInputs(snapshot, board);
+  checkBoardIdentity(board);
 
   mkdirSync(outDir, { recursive: true });
   const boardPath = join(outDir, 'board.json');
@@ -195,6 +251,10 @@ function run(): void {
     `radar-2 scored ${snapshot.protocols.length} protocols (${snapshot.watchlist.length} on the watchlist): ${board.length} rows, ${radar.early_size} early, ${radar.live_size} live set aside\n` +
       `radar-2 wrote ${boardPath}, ${dataPath}, dashboard/ (${dashboardNames.length} files), screenshots/ (${shotNames.length} images) and ${dossierPath}\n`,
   );
+
+  if (wantSummary) {
+    printBoardDigest(snapshot, board, radar);
+  }
 }
 
 run();
